@@ -9,5 +9,5 @@ keywords:
 - icinga2
 sources:
 - https://github.com/NETWAYS/alertmanager-icinga-bridge
-version: 1.0.0
-appVersion: "1.0.3"
+version: 1.0.1
+appVersion: "1.1.1"
