@@ -75,7 +75,7 @@ func (c *Client) Do(req *http.Request, path string) (*http.Response, error) {
 	var endpointErrors strings.Builder
 
 	for _, base := range c.IcingaURL {
-		// Since we determine what the path ist, this probably won't fail
+		// Since we determine what the path is this probably won't fail
 		req.URL, _ = req.URL.Parse(base + path)
 
 		// Reset the body for the attempt, http.Client.Do always drains/closes
@@ -115,12 +115,9 @@ func (c *Client) Do(req *http.Request, path string) (*http.Response, error) {
 	return nil, fmt.Errorf("%w: %s", ErrNoEndpointReachable, endpointErrors.String())
 }
 
-// ProcessCheckResult handles a process-check-result for a given service
-func (c *Client) ProcessCheckResult(ctx context.Context, service Service, action Action) error {
+// ProcessCheckResult handles a process-check-result with a given Action
+func (c *Client) ProcessCheckResult(ctx context.Context, action Action) error {
 	c.logger.Debug("Processing CheckResult at Icinga API", "component", "icinga")
-
-	action.Filter = fmt.Sprintf("host.name==\"%s\" && service.name==\"%s\"", service.HostName, service.Name)
-	action.Type = "Service"
 
 	data, errMarshal := json.Marshal(action)
 

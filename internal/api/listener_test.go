@@ -30,9 +30,16 @@ func testLogger() *slog.Logger {
 
 func testConfig(url string) *config.Config {
 	return &config.Config{
-		IcingaURL:      []string{url},
-		ID:             "unittest",
-		IcingaHostname: "unittest",
+		IcingaURL:                []string{url},
+		ID:                       "unittest",
+		IcingaHostname:           "unittest",
+		PluginOutputAnnotations:  []string{"message"},
+		IcingaHostObjectLabels:   []string{"icinga_use_host"},
+		IcingaHostCheckLabels:    []string{"icinga_use_host_check"},
+		IcingaHostZoneLabels:     []string{"icinga_use_zone"},
+		IcingaHostTemplateLabels: []string{"icinga_use_template"},
+		NotesTextAnnotations:     []string{"description"},
+		NotesURLAnnotations:      []string{"runbook_url"},
 	}
 }
 
@@ -105,35 +112,107 @@ func TestListener_handleHealthy_WithOK(t *testing.T) {
 }
 
 func TestGenerateServiceName(t *testing.T) {
-	alertF := Alert{
-		Status: "firing",
-		Labels: map[string]string{
-			"alertname": "example",
+	defaultExcludes := map[string]struct{}{
+		"severity": struct{}{},
+	}
+	testCases := map[string]struct {
+		haveId       string
+		haveAlert    Alert
+		haveExcludes map[string]struct{}
+		wantName     string
+	}{
+		"no excludes match (resolved)": {
+			haveId: "unittest",
+			haveAlert: Alert{
+				Status: "resolved",
+				Labels: map[string]string{
+					"alertname": "example",
+				},
+			},
+			haveExcludes: defaultExcludes,
+			wantName:     "example_5ffb3b3c756e0110",
+		},
+		"no excludes match (firing)": {
+			haveId: "unittest",
+			haveAlert: Alert{
+				Status: "firing",
+				Labels: map[string]string{
+					"alertname": "example",
+				},
+			},
+			haveExcludes: defaultExcludes,
+			wantName:     "example_5ffb3b3c756e0110",
+		},
+		"excluded labels (resolved)": {
+			haveId: "unittest",
+			haveAlert: Alert{
+				Status: "resolved",
+				Labels: map[string]string{
+					"alertname": "ExcludedLabels",
+					"severity":  "warning",
+					"priority":  "P7",
+				},
+			},
+			haveExcludes: map[string]struct{}{
+				"severity": struct{}{},
+				"priority": struct{}{},
+			},
+			wantName: "ExcludedLabels_2765b038f68bebee",
+		},
+		"excluded labels (firing)": {
+			haveId: "unittest",
+			haveAlert: Alert{
+				Status: "firing",
+				Labels: map[string]string{
+					"alertname": "ExcludedLabels",
+					"severity":  "critical",
+					"priority":  "P2",
+				},
+			},
+			haveExcludes: map[string]struct{}{
+				"severity": struct{}{},
+				"priority": struct{}{},
+			},
+			wantName: "ExcludedLabels_2765b038f68bebee",
+		},
+		"checksum (instance1)": {
+			haveId: "unittest",
+			haveAlert: Alert{
+				Status: "resolved",
+				Labels: map[string]string{
+					"alertname": "Checksum",
+					"severity":  "warning",
+					"instance":  "node01.example.com",
+				},
+			},
+			haveExcludes: defaultExcludes,
+			wantName:     "Checksum_e47ab10aa5d742b7",
+		},
+		"checksum (instance2)": {
+			haveId: "unittest",
+			haveAlert: Alert{
+				Status: "resolved",
+				Labels: map[string]string{
+					"alertname": "Checksum",
+					"severity":  "warning",
+					"instance":  "node02.example.com",
+				},
+			},
+			haveExcludes: defaultExcludes,
+			wantName:     "Checksum_3081e49e5c059f29",
 		},
 	}
-
-	alertR := Alert{
-		Status: "resolved",
-		Labels: map[string]string{
-			"alertname": "example",
-		},
-	}
-
-	expected := "example_5ffb3b3c756e0110"
-
-	actualF := generateServiceName("unittest", alertF)
-	actualR := generateServiceName("unittest", alertR)
-
-	if actualF != expected {
-		t.Fatalf("expected %v, got %v", expected, actualF)
-	}
-
-	if actualF != actualR {
-		t.Fatalf("expected firing and resolved alerts to have same name. firing: %v, resolved: %v", actualF, actualR)
+	for testName, testCase := range testCases {
+		t.Run(testName, func(t *testing.T) {
+			got := generateServiceName(testCase.haveId, testCase.haveAlert, testCase.haveExcludes)
+			if testCase.wantName != got {
+				t.Fatalf("expected %v, got %v", testCase.wantName, got)
+			}
+		})
 	}
 }
 
-func TestManageIcingaService(t *testing.T) {
+func TestManageIcingaResult_WithService(t *testing.T) {
 	datasetHost := "testdata/host.json"
 	datasetService := "testdata/service.json"
 
@@ -156,17 +235,9 @@ func TestManageIcingaService(t *testing.T) {
 
 	var buf bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
-
 	config := testConfig(ts.URL)
-
 	icingaClient := icinga2.NewClient(config, logger)
-
-	l := &Listener{
-		logger:               logger,
-		config:               config,
-		icingaClient:         icingaClient,
-		serviceNameValidator: serviceNamePattern,
-	}
+	l := NewListener(config, logger, icingaClient)
 
 	alert := Alert{
 		Status: "firing",
@@ -195,14 +266,84 @@ func TestManageIcingaService(t *testing.T) {
 		ExternalURL: "http://alertmanager.internal",
 		Alerts:      []Alert{alert},
 	}
-	err := l.manageIcingaService(context.Background(), payload)
+	err := l.manageIcingaResults(context.Background(), payload)
 
 	if err != nil {
 		t.Errorf("expected no error got %v", err)
 	}
 
 	actual := buf.String()
-	expected := "Managed Icinga service"
+	expected := "Using service check for process-check-result"
+
+	if !strings.Contains(actual, expected) {
+		t.Fatalf("expected %v, got %v", expected, actual)
+	}
+}
+
+func TestManageIcingaResult_WithHost(t *testing.T) {
+	datasetHost := "testdata/host.json"
+	datasetService := "testdata/service.json"
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/objects/hosts/unittest":
+			w.WriteHeader(http.StatusOK)
+			w.Write(loadTestdata(datasetHost))
+		case "/v1/objects/hosts/unittest!heartbeat":
+			w.WriteHeader(http.StatusOK)
+			w.Write(loadTestdata(datasetService))
+		case "/v1/actions/process-check-result/":
+			w.WriteHeader(http.StatusOK)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+
+	defer ts.Close()
+
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	config := testConfig(ts.URL)
+	icingaClient := icinga2.NewClient(config, logger)
+	l := NewListener(config, logger, icingaClient)
+
+	alert := Alert{
+		Status: "firing",
+		Labels: map[string]string{
+			"alertname":             "Down",
+			"instance":              "myhost-01",
+			"icinga_use_host":       "MyHost",
+			"icinga_use_host_check": "true",
+			"severity":              "critical",
+		},
+		Annotations: map[string]string{
+			"summary":     "MyHost is down",
+			"description": "Unittest",
+		},
+		GeneratorURL: "http://prometheus.example.com/",
+		Fingerprint:  "a1b2c3d4e5f6g7h8i9j0",
+	}
+
+	payload := WebhookPayload{
+		Status:   "firing",
+		Receiver: "webhook",
+		GroupLabels: map[string]string{
+			"alertname": "HighCPUUsage",
+		},
+		CommonLabels: map[string]string{
+			"team": "ops",
+		},
+		ExternalURL: "http://alertmanager.internal",
+		Alerts:      []Alert{alert},
+	}
+	err := l.manageIcingaResults(context.Background(), payload)
+
+	if err != nil {
+		t.Errorf("expected no error got %v", err)
+	}
+
+	actual := buf.String()
+	expected := "Using host check for process-check-result"
 
 	if !strings.Contains(actual, expected) {
 		t.Fatalf("expected %v, got %v", expected, actual)
@@ -216,10 +357,7 @@ func TestPrepareService_WithNoHeartbeat(t *testing.T) {
 		"foo": "bar",
 	}
 
-	l := &Listener{
-		logger: testLogger(),
-		config: config,
-	}
+	l := NewListener(config, testLogger(), nil)
 
 	alert := Alert{
 		Status: "firing",
@@ -246,10 +384,7 @@ func TestPrepareService_WithHeartbeat(t *testing.T) {
 		"foo": "bar",
 	}
 
-	l := &Listener{
-		logger: testLogger(),
-		config: config,
-	}
+	l := NewListener(config, testLogger(), nil)
 
 	alert := Alert{
 		Status: "firing",
@@ -280,10 +415,7 @@ func TestPrepareService_WithZoneHostTemplate(t *testing.T) {
 		"foo": "bar",
 	}
 
-	l := &Listener{
-		logger: testLogger(),
-		config: config,
-	}
+	l := NewListener(config, testLogger(), nil)
 
 	alert := Alert{
 		Status: "firing",
@@ -306,69 +438,6 @@ func TestPrepareService_WithZoneHostTemplate(t *testing.T) {
 	}
 	if svc.Zone != "myZone" {
 		t.Fatalf("expected %v, got %v", "myZone", svc.Zone)
-	}
-}
-
-func TestGeneratePluginOutput_WithPluginOutputByStates(t *testing.T) {
-	config := testConfig("")
-
-	config.PluginOutputAnnotations = []string{"barfoo", "foobar"}
-	config.PluginOutputByStates = true
-
-	l := &Listener{
-		logger: testLogger(),
-		config: config,
-	}
-
-	alert := Alert{
-		Status: "firing",
-		Labels: map[string]string{
-			"alertname": "example",
-		},
-		Annotations: map[string]string{
-			"barfoo_ok": "UNITTEST",
-			"foobar_ok": "NOTME",
-			"notme":     "NOTME",
-		},
-	}
-
-	actual := l.generatePluginOutput(alert, 0)
-	expected := "UNITTEST"
-
-	if expected != actual {
-		t.Fatalf("expected %v, got %v", expected, actual)
-	}
-}
-
-func TestGeneratePluginOutput_WithoutPluginOutputByStates(t *testing.T) {
-	config := testConfig("")
-
-	config.PluginOutputAnnotations = []string{"barfoo", "foobar"}
-	config.PluginOutputByStates = false
-
-	l := &Listener{
-		logger: testLogger(),
-		config: config,
-	}
-
-	alert := Alert{
-		Status: "firing",
-		Labels: map[string]string{
-			"alertname": "example",
-		},
-		Annotations: map[string]string{
-			"barfoo_ok": "NOT",
-			"foobar_ok": "NOTME",
-			"notme":     "NOTME",
-			"foobar":    "UNITTEST",
-		},
-	}
-
-	actual := l.generatePluginOutput(alert, 0)
-	expected := "UNITTEST"
-
-	if expected != actual {
-		t.Fatalf("expected %v, got %v", expected, actual)
 	}
 }
 
@@ -431,22 +500,26 @@ func TestSeverityToExitCode(t *testing.T) {
 		name     string
 		status   string
 		severity string
-		want     int
+		isHost   bool
+		want     icinga2.ExitStatus
 	}{
-		{"firing-critical", "firing", "critical", 2},
-		{"firing-warning", "firing", "warning", 1},
-		{"firing-info", "firing", "info", 0},
-		{"firing-unknown-severity", "firing", "unknown", 3},
-		{"firing-mixed-case", "firing", "CrItIcAl", 2},
-		{"resolved-any-severity", "resolved", "critical", 0},
-		{"resolved-empty-severity", "resolved", "", 0},
-		{"other-status", "pending", "critical", 3},
-		{"empty-status", "", "critical", 3},
+		{"firing-critical", "firing", "critical", false, icinga2.ExitStatusCritical},
+		{"firing-warning", "firing", "warning", false, icinga2.ExitStatusWarning},
+		{"firing-info", "firing", "info", false, icinga2.ExitStatusOK},
+		{"firing-unknown-severity", "firing", "unknown", false, icinga2.ExitStatusUnknown},
+		{"firing-mixed-case", "firing", "CrItIcAl", false, icinga2.ExitStatusCritical},
+		{"resolved-any-severity", "resolved", "critical", false, icinga2.ExitStatusOK},
+		{"resolved-empty-severity", "resolved", "", false, icinga2.ExitStatusOK},
+		{"other-status", "pending", "critical", false, icinga2.ExitStatusUnknown},
+		{"empty-status", "", "critical", false, icinga2.ExitStatusUnknown},
+		{"host-firing-down", "firing", "warning", true, icinga2.ExitStatusWarning},
+		{"host-resolved-up", "resolved", "warning", true, icinga2.ExitStatusOK},
+		{"host-firing-empty-status", "", "warning", true, icinga2.ExitStatusWarning},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := severityToExitCode(tt.status, tt.severity, severityLevels); got != tt.want {
+			if got := severityToExitCode(tt.status, tt.severity, severityLevels, tt.isHost); got != tt.want {
 				t.Errorf("severityToExitCode(%q, %q) = %d, want %d",
 					tt.status, tt.severity, got, tt.want)
 			}
@@ -455,6 +528,9 @@ func TestSeverityToExitCode(t *testing.T) {
 }
 
 func TestMapToStableString(t *testing.T) {
+	defaultExcludes := map[string]struct{}{
+		"severity": struct{}{},
+	}
 	tests := []struct {
 		name string
 		in   map[string]string
@@ -499,11 +575,30 @@ func TestMapToStableString(t *testing.T) {
 			},
 			want: "a:1 b:2 c:3 irrelev:x ",
 		},
+		{
+			name: "ambiguous labelset 1",
+			in: map[string]string{
+				// Label values MAY contain any UTF-8 characters.
+				// https://prometheus.io/docs/concepts/data_model/#metric-names-and-labels
+				"labels": "foo more:test",
+				"xyz":    "foo",
+			},
+			want: "labels:foo more:test xyz:foo ",
+		},
+		{
+			name: "ambiguous labelset 2",
+			in: map[string]string{
+				"labels": "foo",
+				"xyz":    "foo",
+				"more":   "test",
+			},
+			want: "labels:foo more:test xyz:foo ",
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := mapToStableString(tt.in); got != tt.want {
+			if got := mapToStableString(tt.in, defaultExcludes); got != tt.want {
 				t.Errorf("mapToStableString() = %q, want %q", got, tt.want)
 			}
 		})
