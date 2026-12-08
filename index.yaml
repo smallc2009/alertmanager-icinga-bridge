@@ -2,6 +2,23 @@ apiVersion: v1
 entries:
   alertmanager-icinga-bridge:
   - apiVersion: v2
+    appVersion: 1.1.1
+    created: "2026-12-08T01:30:53.404704877Z"
+    description: Alertmanager to Icinga2 bridge
+    digest: dd86e8f91c4551ec40433a8dc3debfa17cc9ff9dd2fcf774fe90c632fa0489b8
+    home: https://github.com/NETWAYS/alertmanager-icinga-bridge
+    keywords:
+    - prometheus
+    - alertmanager
+    - webhook
+    - icinga2
+    name: alertmanager-icinga-bridge
+    sources:
+    - https://github.com/NETWAYS/alertmanager-icinga-bridge
+    urls:
+    - https://github.com/smallc2009/alertmanager-icinga-bridge/releases/download/alertmanager-icinga-bridge-1.0.1/alertmanager-icinga-bridge-1.0.1.tgz
+    version: 1.0.1
+  - apiVersion: v2
     appVersion: 1.0.3
     created: "2026-08-17T04:45:24.464976093Z"
     description: Alertmanager to Icinga2 bridge
@@ -18,4 +35,4 @@ entries:
     urls:
     - https://github.com/smallc2009/alertmanager-icinga-bridge/releases/download/alertmanager-icinga-bridge-1.0.0/alertmanager-icinga-bridge-1.0.0.tgz
     version: 1.0.0
-generated: "2026-08-17T04:45:24.464983397Z"
+generated: "2026-12-08T01:30:53.404713963Z"
